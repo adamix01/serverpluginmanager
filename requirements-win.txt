@@ -1,0 +1,13 @@
+bcrypt==5.1.0
+cffi==2.1.1
+cryptography==51.0.1
+invoke==3.0.3
+jaraco.classes==3.4.0
+jaraco.context==6.1.2
+jaraco.functools==4.6.0
+keyring==25.7.0
+more-itertools==11.2.1
+paramiko==4.0.0
+pycparser==3.12
+pynacl==1.6.2
+pywin32-ctypes==0.2.3
