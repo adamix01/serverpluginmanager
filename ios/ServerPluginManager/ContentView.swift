@@ -5,13 +5,8 @@ import UniformTypeIdentifiers
 private let apiKeychainService = "pl.serverpluginmanager.control-api"
 
 struct ContentView: View {
-    @State private var host = ""
-    @State private var port = "2022"
-    @State private var username = ""
-    @State private var password = ""
-    @State private var remoteDirectory = "/plugins"
-    @State private var accountID = ""
-    @State private var rememberPassword = true
+    @State private var confirmUpload = false
+    @State private var uploading = false
     @State private var selectedFile: URL?
     @State private var showImporter = false
 
@@ -33,17 +28,6 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Połączenie SFTP") {
-                    TextField("Host", text: $host).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    TextField("Port", text: $port).keyboardType(.numberPad)
-                    TextField("Login SFTP", text: $username).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("Hasło SFTP", text: $password)
-                    TextField("Folder pluginów", text: $remoteDirectory)
-                    Toggle("Zapamiętaj hasło w pęku kluczy iOS", isOn: $rememberPassword)
-                    Button("Zapisz hasło z Face ID / Touch ID") { savePassword() }
-                        .disabled(password.isEmpty || host.isEmpty || username.isEmpty)
-                }
-
                 Section("API zarządzania serwerem") {
                     TextField("Adres panelu / API", text: $apiBaseURL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -72,23 +56,23 @@ struct ContentView: View {
                     if let selectedFile {
                         Text(selectedFile.lastPathComponent).font(.footnote)
                     }
-                    Button("Wgraj plugin") { upload() }
-                        .disabled(selectedFile == nil)
-                    Text("Wysyłanie SFTP z iPhone'a jest w tej wersji prototypu wyłączone do czasu wdrożenia i sprawdzenia bezpiecznego przypinania klucza SSH.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("Wgraj do /plugins") { confirmUpload = true }
+                        .disabled(selectedFile == nil || uploading)
+                        .confirmationDialog("Serwer musi być wyłączony. Plik o tej samej nazwie zostanie zastąpiony.", isPresented: $confirmUpload, titleVisibility: .visible) {
+                            Button("Wyślij plik", role: .destructive) { upload() }
+                        }
+                    Text("Przesyłanie przez API panelu wymaga prawa zapisu plików. Limit 10 MB.").font(.footnote)
                 }
 
                 Section("Status aplikacji") { Text(status).font(.footnote) }
             }
+            .disabled(uploading)
             .navigationTitle("ServerPlugin Manager")
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
                 switch result {
                 case .success(let urls): selectedFile = urls.first
                 case .failure(let error): status = error.localizedDescription
                 }
-            }
-            .onChange(of: host + "|" + port + "|" + username) { _, value in
-                accountID = value
             }
             .confirmationDialog("Potwierdź sterowanie serwerem", isPresented: $showPowerConfirmation, titleVisibility: .visible) {
                 if pendingPower == "start" {
@@ -107,17 +91,6 @@ struct ContentView: View {
             } message: {
                 Text("Otwórz zakładkę Konsola w panelu IceHost i wykonaj wybraną akcję ręcznie.")
             }
-        }
-    }
-
-    private func savePassword() {
-        accountID = host.lowercased() + "|" + port + "|" + username
-        do {
-            try KeychainVault.savePassword(password, account: accountID)
-            password = ""
-            status = "Hasło SFTP zapisane w iOS Keychain i chronione biometrią."
-        } catch {
-            status = "Nie udało się zapisać hasła: \(error.localizedDescription)"
         }
     }
 
@@ -223,28 +196,21 @@ struct ContentView: View {
     }
 
     private func upload() {
-        guard let file = selectedFile else { return }
-        status = "Przygotowanie wysyłania…"
-        Task {
-            do {
-                let secret: String
-                if !password.isEmpty {
-                    secret = password
-                } else {
-                    let key = host.lowercased() + "|" + port + "|" + username
-                    secret = try KeychainVault.loadPassword(account: key)
-                }
-                try await SFTPUploader.upload(
-                    fileURL: file,
-                    host: host,
-                    port: Int(port) ?? 2022,
-                    username: username,
-                    password: secret,
-                    remoteDirectory: remoteDirectory
-                )
-            } catch {
-                status = error.localizedDescription
+        guard let file = selectedFile, !uploading else { return }
+        do {
+            try validateApiSettings()
+            let token = try apiTokenForRequest()
+            let base = apiBaseURL, id = apiServerID
+            uploading = true
+            status = "Sprawdzam stan serwera…"
+            Task {
+                defer { uploading = false }
+                do {
+                    try await ServerAPIClient.upload(file, base, id, token)
+                    status = "Wgrano do /plugins/\(file.lastPathComponent)"
+                    selectedFile = nil
+                } catch { status = error.localizedDescription }
             }
-        }
+        } catch { status = error.localizedDescription }
     }
 }

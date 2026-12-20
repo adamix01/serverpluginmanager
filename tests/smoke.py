@@ -25,8 +25,9 @@ with tempfile.TemporaryDirectory() as d:
         print(t, manager.pages[t].winfo_reqheight())
     repo = u.repository("https://github.com/Test/Manager")
     assert repo == "test/manager"
+    future = str(u.number(u.VERSION)[0]+1)+".0.0"
     f = Path(d) / "dummy.exe"
-    f.write_bytes(exe.read_bytes()[:512] + u.marker("1.3.1"))
+    f.write_bytes(exe.read_bytes()[:512] + u.marker(future))
     m = p.sign(repo, u.inspect_exe(f), p.Ed25519PrivateKey.generate())
     u.connect(m)
     panel.found(m)
@@ -35,7 +36,7 @@ with tempfile.TemporaryDirectory() as d:
     data = {
         "draft": False,
         "prerelease": False,
-        "tag_name": "v1.3.1",
+        "tag_name": "v"+future,
         "assets": [{"name": i, "state": "uploaded"} for i in [u.ASSET, u.MANIFEST]],
     }
     with patch.object(
@@ -65,7 +66,7 @@ with tempfile.TemporaryDirectory() as d:
         assert not (u.HOME / "active.json").exists()
 
         def ready(args, cwd):
-            (cwd / (args[-1] + ".ready")).write_text("1.3.1")
+            (cwd / (args[-1] + ".ready")).write_text(future)
             launch.return_value.poll.return_value = None
             return launch.return_value
 

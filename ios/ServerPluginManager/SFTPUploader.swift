@@ -1,32 +1,11 @@
 import Foundation
 
-/// Uploads a selected .jar file to the SFTP root's plugins folder.
-/// The user must pin/verify the SSH host key before enabling a production build.
-/// This implementation deliberately does not use `.acceptAny` because that would
-/// disable SSH host identity verification and could expose the saved password.
-struct SFTPUploader {
-    static func upload(
-        fileURL: URL,
-        host: String,
-        port: Int,
-        username: String,
-        password: String,
-        remoteDirectory: String
-    ) async throws {
-        guard fileURL.pathExtension.lowercased() == "jar" else {
-            throw NSError(domain: "ServerPluginManager", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "Wybierz plik .jar."])
-        }
-        // TODO(security): configure SwiftSFTP's strict known-hosts / pinned-key
-        // acceptance with the fingerprint confirmed by the user from IceHost.
-        // The upload is intentionally blocked until this is implemented.
-        throw NSError(domain: "ServerPluginManager", code: 2,
-                      userInfo: [NSLocalizedDescriptionKey:
-                        "Wysyłanie z iPhone'a jest zablokowane do czasu dodania i sprawdzenia odcisku klucza SSH serwera. Nie używamy niezabezpieczonego trybu acceptAny."])
+private final class BlockRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 
-/// Pterodactyl-compatible server power and status API.
 enum ServerAPIClient {
     static func status(baseURL: String, serverIdentifier: String, token: String) async throws -> String {
         let data = try await request(
@@ -58,13 +37,32 @@ enum ServerAPIClient {
         )
     }
 
+    static func upload(_ file: URL, _ base: String, _ id: String, _ token: String) async throws {
+        func issue(_ text: String) -> NSError {
+            NSError(domain: "Upload", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
+        }
+        let name = file.lastPathComponent
+        guard name.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9_.-]*[.]jar$"#, options: .regularExpression) != nil else {
+            throw issue("Wybierz .jar z prostą nazwą bez spacji.")
+        }
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        guard let data = try handle.read(upToCount: 10000001), data.count <= 10000000,
+              data.starts(with: [80,75,3,4]) else { throw issue("Sprawdź format JAR i limit 10 MB.") }
+        let state = try await status(baseURL: base, serverIdentifier: id, token: token)
+        guard state.lowercased() == "offline" else { throw issue("Zatrzymaj serwer przed wysłaniem.") }
+        _ = try await request(baseURL: base, serverIdentifier: id, pathSuffix: "/files/write?file=%2Fplugins%2F" + name, token: token, method: "POST", binary: data)
+    }
+
     private static func request(
         baseURL: String,
         serverIdentifier: String,
         pathSuffix: String,
         token: String,
         method: String,
-        body: [String: String]? = nil
+        body: [String: String]? = nil, binary: Data? = nil
     ) async throws -> Data {
         let cleanedBase = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard let base = URL(string: cleanedBase), base.scheme == "https", base.host != nil else {
@@ -93,7 +91,14 @@ enum ServerAPIClient {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        if let binary {
+            request.httpBody = binary
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            request.timeoutInterval = 90
+        }
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request, delegate: BlockRedirect())
         guard let http = response as? HTTPURLResponse else {
             throw NSError(domain: "ServerPluginManager", code: 24,
                           userInfo: [NSLocalizedDescriptionKey: "Nieprawidłowa odpowiedź serwera API."])

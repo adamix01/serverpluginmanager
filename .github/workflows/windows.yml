@@ -1,0 +1,56 @@
+name: Windows
+on:
+  push:
+    branches: [main, windows-ci]
+    paths: ['app/**','launcher/**','tests/**','requirements-win.txt','build.py','release.py','.github/workflows/windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: windows-${{ github.ref }}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - run: |
+          python3 -m venv .venv
+          source .venv/bin/activate
+          pip install uv==0.13.15 paramiko keyring cryptography
+          mkdir -p deps
+          uv python install --install-dir "$PWD/deps/pywin" --no-bin cpython-3.13.18-windows-x86_64-none
+          uv pip install --target deps/pylibs --python-platform x86_64-pc-windows-msvc --python-version 3.13 --only-binary :all: -r requirements-win.txt
+          curl -fsSL https://github.com/cli/cli/releases/download/v2.83.2/gh_2.83.2_windows_amd64.zip -o deps/ghwin.zip
+          python build.py deps dist
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth python3-tk
+          PYTHONPATH=app xvfb-run -a python tests/smoke.py dist/*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.exe
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.repository == 'adamix01/serverpluginmanager'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - run: python3 -m venv venv && venv/bin/pip install cryptography keyring
+      - run: venv/bin/python release.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPM_SIGNING_KEY: ${{ secrets.SPM_SIGNING_KEY }}
