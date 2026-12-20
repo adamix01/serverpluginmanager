@@ -1,0 +1,25 @@
+name: iPhone
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, windows-ci]
+    paths: ['ios/**', '.github/workflows/ios.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          cd ios
+          xcodebuild -project ServerPluginManager.xcodeproj -target ServerPluginManager -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$PWD/Payload" build
+          test -x Payload/ServerPluginManager.app/ServerPluginManager
+          ditto -c -k --keepParent Payload ../ServerPluginManager.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iPhone-unsigned
+          path: ServerPluginManager.ipa
